@@ -12,3 +12,7 @@ Build: `python tools/fetch_dependencies.py`, `cmake -S . -B build -A x64`, `cmak
 GitHub Actions builds on push to `main` and publishes the DLL/PDB to the `dist` branch.
 
 Dependency setup follows Wingflight 0.4.5 (GPL-3.0-or-later). License: GPL-3.0-or-later.
+
+Add-on shadows: animated armour parts with their own fade node (e.g. animated wings) are moved to the first person model
+by the engine, which marks them `kAlwaysDraw` and never removes the mark, so they lose their main shadow. The plugin
+removes the mark (`FixAddonShadow`, `FixAddonShadowFirstPerson`).

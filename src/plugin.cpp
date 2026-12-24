@@ -43,7 +43,8 @@ namespace
 	std::atomic<float> g_distance2{ 30.0f * 30.0f };
 	bool               g_log = true;
 	bool               g_fullLog = false;
-	bool               g_wingTest = false;
+	bool               g_fixAddons = true;
+	bool               g_fixAddonsFirst = true;
 
 	struct Record
 	{
@@ -327,6 +328,8 @@ namespace
 	}
 
 	void ClearAddons();
+	void FindAddons(RE::NiAVObject* a_obj, bool a_first, bool a_top, int a_depth);
+	void CollectAddons(RE::NiAVObject* a_third, RE::NiAVObject* a_first, std::vector<RE::BSGeometry*>& a_out);
 
 	void Clear()
 	{
@@ -350,6 +353,7 @@ namespace
 
 		std::vector<RE::BSGeometry*> shapes;
 		Collect(root, shapes);
+		CollectAddons(root, a_player->Get3D(true), shapes);
 		++g_generation;
 		bool changed = !g_tableOwner || g_tableOwner->headNode.get() != head;
 		for (auto* geom : shapes) {
@@ -451,201 +455,100 @@ namespace
 		}
 	}
 
-	// ---- animated add-ons (wings): own fade node inside the actor; their shadow is lost after first person -------------
-
-	struct Baseline
-	{
-		bool          valid = false;
-		std::uint32_t nodeFlags = 0, geomFlags = 0;
-		std::uint64_t shaderFlags = 0;
-		std::uint16_t alphaFlags = 0;
-		std::uint8_t  alphaThreshold = 0;
-		RE::BSFadeNode::RUNTIME_DATA fade{};
-	};
+	// ---- animated add-ons (wings) -----------------------------------------------------------------------------------
+	// An animated armour part (own BSFadeNode with a controller manager) is moved to the first person model while the
+	// camera is in first person. The engine marks the moved nodes "always draw" and leaves the mark when the part returns
+	// to the body. Marked shapes are skipped in the main shadow map, so the wings lose their shadow until they are
+	// equipped again. The mark is removed here, in both models.
 
 	struct Addon
 	{
 		RE::NiPointer<RE::BSFadeNode> node;
-		RE::NiPointer<RE::BSGeometry> geom;
-		Record*                       rec = nullptr;
-		Baseline                      base;
-		bool                          seenFirst = false;
+		bool                          firstPersonModel = false;
 	};
 
-	std::vector<Addon> g_addons;   // main thread
-	bool               g_wasFirst = false;
-	bool               g_addonsStale = false;
-	int                g_step = -1;
-	Clock::time_point  g_stepAt{};
+	std::vector<Addon> g_addons;   // main thread, refreshed by Rebuild
 
-	void ClearAddons()
+	bool HasControllerManager(RE::NiAVObject* a_obj)
+	{
+		for (auto* c = a_obj->controllers.get(); c; c = c->next.get())
+			if (c->AsNiControllerManager()) return true;
+		return false;
+	}
+
+	void FindAddons(RE::NiAVObject* a_obj, bool a_first, bool a_top, int a_depth)
+	{
+		if (!a_obj || a_depth > 96) return;
+		auto* node = a_obj->AsNode();
+		if (!node) return;
+		if (!a_top) {
+			if (auto* fade = a_obj->AsFadeNode(); fade && HasControllerManager(fade)) {
+				std::vector<RE::BSGeometry*> shapes;
+				Collect(fade, shapes);
+				if (std::any_of(shapes.begin(), shapes.end(), [](RE::BSGeometry* g) { return g->GetGeometryRuntimeData().skinInstance != nullptr; })) {
+					g_addons.push_back({ RE::NiPointer<RE::BSFadeNode>(fade), a_first });
+					return;
+				}
+			}
+		}
+		for (auto& child : node->GetChildren()) FindAddons(child.get(), a_first, false, a_depth + 1);
+	}
+
+	void ClearAddons() { g_addons.clear(); }
+
+	// adds the shapes of add-ons in the first person model to the watched list (diagnostics only)
+	void CollectAddons(RE::NiAVObject* a_third, RE::NiAVObject* a_first, std::vector<RE::BSGeometry*>& a_out)
 	{
 		g_addons.clear();
-		g_step = -1;
-		g_addonsStale = true;
-	}
-
-	std::string Describe(const Addon& a)
-	{
-		std::string s;
-		auto* prop = a.geom->GetGeometryRuntimeData().shaderProperty.get();
-		auto* alpha = a.geom->GetGeometryRuntimeData().alphaProperty.get();
-		auto* skin = a.geom->GetGeometryRuntimeData().skinInstance.get();
-		s += std::format("node {:X}/{:X} fade {:.2f} raw", a.node->GetFlags().underlying(), a.node->GetFlags02(), a.node->GetFadeAmount());
-		const auto* raw = reinterpret_cast<const std::uint32_t*>(&a.node->GetRuntimeData());
-		for (int i = 0; i < 12; ++i) s += std::format(" {:X}", raw[i]);
-		s += std::format(" | geom {:X}/{:X} fade {:.2f}", a.geom->GetFlags().underlying(), a.geom->GetFlags02(), a.geom->GetFadeAmount());
-		if (prop) s += std::format(" | shader {:X} alpha {:.2f} fadeNode '{}' lights {}", prop->flags.underlying(), prop->alpha, Name(prop->fadeNode), prop->lightData ? prop->lightData->lights.size() : 0u);
-		if (alpha) s += std::format(" | alphaProp {:X} thr {}", alpha->alphaFlags, alpha->alphaThreshold);
-		if (skin) s += std::format(" | skin root '{}'", Name(skin->rootParent));
-		const auto rel = a.geom->worldBound.center - a.node->world.translate;
-		s += std::format(" | bound r {:.0f} off {:.0f} node r {:.0f}", a.geom->worldBound.radius, rel.Length(), a.node->worldBound.radius);
-		for (auto* c = a.node->controllers.get(); c; c = c->next.get()) {
-			auto* m = c->AsNiControllerManager();
-			if (!m) continue;
-			for (auto& q : m->sequenceArray)
-				if (q && q->state.underlying() != 0) s += std::format(" | seq {} st {} t {:.2f} w {:.2f}", q->name.c_str() ? q->name.c_str() : "", q->state.underlying(), q->lastTime, q->seqWeight);
-		}
-		return s;
-	}
-
-	void LogAddons(const char* a_title)
-	{
+		FindAddons(a_third, false, true, 0);
+		if (a_first && a_first != a_third) FindAddons(a_first, true, true, 0);
 		for (auto& a : g_addons)
-			SKSE::log::info("ADDON [{}] '{}': view {} shadow {} ok {} pass {:X} | {}", a_title, Name(a.node.get()), a.rec->winMain.exchange(0), a.rec->winShadow.exchange(0), a.rec->winOk.exchange(0), a.rec->lastPass.load(), Describe(a));
+			if (a.firstPersonModel) Collect(a.node.get(), a_out);
 	}
 
-	void FindAddons(RE::NiAVObject* a_root)
+	int ClearAlwaysDraw(RE::NiAVObject* a_obj, int a_depth = 0)
 	{
-		std::vector<Addon> list;
-		for (auto& [key, rec] : g_records) {
-			auto* geom = rec->geom.get();
-			if (!geom->GetGeometryRuntimeData().skinInstance) continue;
-			RE::BSFadeNode* nested = nullptr;
-			int guard = 0;
-			for (RE::NiAVObject* o = geom->parent; o && o != a_root && guard < 64; o = o->parent, ++guard)
-				if (auto* f = o->AsFadeNode()) nested = f;
-			if (!nested) continue;
-			Addon a;
-			for (auto& old : g_addons)
-				if (old.geom.get() == geom) a = old;
-			a.node.reset(nested);
-			a.geom.reset(geom);
-			a.rec = rec.get();
-			list.push_back(std::move(a));
+		if (!a_obj || a_depth > 96) return 0;
+		int count = 0;
+		if (a_obj->GetFlags().any(RE::NiAVObject::Flag::kAlwaysDraw)) {
+			a_obj->GetFlags().reset(RE::NiAVObject::Flag::kAlwaysDraw);
+			++count;
 		}
-		g_addons = std::move(list);
+		if (auto* node = a_obj->AsNode())
+			for (auto& child : node->GetChildren()) count += ClearAlwaysDraw(child.get(), a_depth + 1);
+		return count;
 	}
 
-	bool ApplyStep(int a_step)
+	void FixAddons()
 	{
+		static int lines = 0;
 		for (auto& a : g_addons) {
-			auto* prop = a.geom->GetGeometryRuntimeData().shaderProperty.get();
-			auto* alpha = a.geom->GetGeometryRuntimeData().alphaProperty.get();
-			switch (a_step) {
-			case 1:   // visibility and fade
-				for (RE::NiAVObject* o : { static_cast<RE::NiAVObject*>(a.node.get()), static_cast<RE::NiAVObject*>(a.geom.get()) }) {
-					o->GetFlags().reset(RE::NiAVObject::Flag::kHidden, RE::NiAVObject::Flag::kNotVisible);
-					o->GetFadeAmount() = 1.0f;
-				}
-				a.node->GetFlags().set(RE::NiAVObject::Flag::kIgnoreFade);
-				if (a.base.valid) a.node->GetRuntimeData() = a.base.fade;
-				a.node->GetRuntimeData().currentFade = 1.0f;
-				break;
-			case 2:   // shader flag and lights
-				if (prop) {
-					prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kCastShadows, false);
-					prop->SetFlags(RE::BSShaderProperty::EShaderPropertyFlag8::kCastShadows, true);
-					if (prop->lightData) prop->lightData->lightListChanged = true;
-				}
-				break;
-			case 3:   // transparency
-				if (alpha) {
-					alpha->alphaFlags = a.base.valid ? a.base.alphaFlags : 0x12EC;
-					alpha->alphaThreshold = a.base.valid ? a.base.alphaThreshold : 5;
-				}
-				break;
-			case 4: {   // full update
-				RE::NiUpdateData data;
-				data.time = 0;
-				data.flags = RE::NiUpdateData::Flag::kDirty;
-				a.node->Update(data);
-				break;
-			}
-			case 5: {   // attach again
-				if (auto* parent = a.node->parent) {
-					RE::NiPointer<RE::BSFadeNode> keep = a.node;
-					parent->DetachChild(keep.get());
-					parent->AttachChild(keep.get(), true);
-					RE::NiUpdateData data;
-					data.time = 0;
-					data.flags = RE::NiUpdateData::Flag::kNone;
-					keep->Update(data);
-				}
-				break;
-			}
-			default:
-				return false;
+			if (a.firstPersonModel ? !g_fixAddonsFirst : !g_fixAddons) continue;
+			const int n = ClearAlwaysDraw(a.node.get());
+			if (n && g_log && lines < 100) {
+				++lines;
+				SKSE::log::info("add-on '{}' in the {} person model: always-draw mark removed from {} objects", Name(a.node.get()), a.firstPersonModel ? "first" : "third", n);
 			}
 		}
-		return true;
 	}
 
-	void Notify(const std::string& a_text)
+	void LogAddons(Clock::time_point a_now)
 	{
-		RE::SendHUDMessage::ShowHUDMessage(a_text.c_str(), nullptr, false);
-	}
-
-	void WatchAddons(RE::NiAVObject* a_root, std::uint32_t a_state, bool a_changed, Clock::time_point a_now)
-	{
-		if (a_changed) FindAddons(a_root);
-		if (g_addons.empty()) {
-			g_step = -1;
-			g_wasFirst = a_state == RE::CameraStates::kFirstPerson;
-			return;
-		}
-		static std::uint32_t last = 0xFFFFFFFF;
-		static Clock::time_point nextLog{};
-		if (a_changed || a_state != last) {
-			LogAddons(a_changed ? "shapes changed" : std::format("leaving camera state {}", last).c_str());
-			nextLog = a_now + std::chrono::seconds(1);
-		}
-		if (a_state == RE::CameraStates::kFirstPerson) {
-			g_wasFirst = true;
-			g_step = -1;
-			for (auto& a : g_addons) a.seenFirst = true;
-		} else if (a_state == RE::CameraStates::kThirdPerson) {
-			if (g_wasFirst) {
-				g_wasFirst = false;
-				g_step = 0;
-				g_stepAt = a_now + std::chrono::seconds(4);
+		static Clock::time_point next{};
+		static int lines = 0;
+		if (g_addons.empty() || a_now < next || lines >= 200) return;
+		next = a_now + std::chrono::seconds(3);
+		for (auto& a : g_addons) {
+			std::vector<RE::BSGeometry*> shapes;
+			Collect(a.node.get(), shapes);
+			for (auto* g : shapes) {
+				auto it = g_records.find(g);
+				if (it == g_records.end()) continue;
+				auto& rec = *it->second;
+				++lines;
+				SKSE::log::info("add-on '{}' / '{}' {} person model, under '{}': view {} shadow {} ok {}, flags {:X}/{:X}", Name(a.node.get()), Name(g), a.firstPersonModel ? "first" : "third",
+					Name(a.node->parent), rec.winMain.exchange(0), rec.winShadow.exchange(0), rec.winOk.exchange(0), a.node->GetFlags().underlying(), g->GetFlags().underlying());
 			}
-			for (auto& a : g_addons) {
-				if (a.base.valid || a.seenFirst || g_step >= 0 || a_now < nextLog) continue;
-				auto* prop = a.geom->GetGeometryRuntimeData().shaderProperty.get();
-				auto* alpha = a.geom->GetGeometryRuntimeData().alphaProperty.get();
-				a.base = { true, a.node->GetFlags().underlying(), a.geom->GetFlags().underlying(), prop ? prop->flags.underlying() : 0,
-					alpha ? alpha->alphaFlags : std::uint16_t{ 0 }, alpha ? alpha->alphaThreshold : std::uint8_t{ 0 }, a.node->GetRuntimeData() };
-				SKSE::log::info("ADDON baseline: {}", Describe(a));
-			}
-			if (g_step >= 0 && a_now >= g_stepAt) {
-				LogAddons(g_step == 0 ? "before the test" : std::format("after step {}", g_step).c_str());
-				++g_step;
-				if (!g_wingTest || !ApplyStep(g_step)) {
-					if (g_wingTest) Notify("Тень крыльев: проверка закончена");
-					g_step = -1;
-				} else {
-					SKSE::log::info("ADDON step {} applied", g_step);
-					Notify(std::format("Тень крыльев: шаг {}", g_step));
-					g_stepAt = a_now + std::chrono::seconds(6);
-				}
-			}
-		}
-		last = a_state;
-		if (a_now >= nextLog) {
-			static int lines = 0;
-			nextLog = a_now + std::chrono::seconds(1);
-			if (lines < 400) { ++lines; LogAddons(std::format("state {}", a_state).c_str()); }
 		}
 	}
 
@@ -667,15 +570,12 @@ namespace
 		next = now + std::chrono::milliseconds(60);
 		const bool changed = Rebuild(player);
 		Purge(now);
-		if (changed) g_addonsStale = true;   // records were replaced: addon pointers must be refreshed before use
+		FixAddons();
 		if (g_log && !g_records.empty() && state != RE::CameraStates::kTween) {
 			auto* ui = RE::UI::GetSingleton();
 			if (!ui || !ui->GameIsPaused()) {
 				if (g_fullLog) Diagnose(changed, state, now);
-				if (auto* root = player->Get3D(false)) WatchAddons(root, state, changed || g_addonsStale, now);
-				g_addonsStale = false;
-			} else if (changed) {
-				g_addonsStale = true;
+				LogAddons(now);
 			}
 		}
 	}
@@ -703,7 +603,8 @@ namespace
 		const int log = get(L"Log", 1);
 		g_log = log != 0;
 		g_fullLog = log >= 2;
-		g_wingTest = get(L"WingTest", 0) != 0;
+		g_fixAddons = get(L"FixAddonShadow", 1) != 0;
+		g_fixAddonsFirst = get(L"FixAddonShadowFirstPerson", 1) != 0;
 		SKSE::log::info("settings: Enable {} HideDistance {} HideDepthPass {} HideInWaterReflection {} Log {}", g_enable.load(), d, g_hideDepth.load(), g_hideReflection.load(), g_log);
 	}
 
@@ -727,7 +628,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = [] {
 	SKSE::PluginVersionData v;
-	v.PluginVersion({ 1, 1, 0, 0 });
+	v.PluginVersion({ 1, 2, 0, 0 });
 	v.PluginName("FirstPersonHeadShadow");
 	v.AuthorName("Stani83");
 	v.UsesAddressLibrary();
@@ -742,14 +643,14 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 	}
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "FirstPersonHeadShadow";
-	a_info->version = REL::Version(1, 1, 0, 0).pack();
+	a_info->version = REL::Version(1, 2, 0, 0).pack();
 	return !a_skse->IsEditor();
 }
 
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::log::info("FirstPersonHeadShadow 1.1 loaded");
+	SKSE::log::info("FirstPersonHeadShadow 1.2 loaded");
 	InstallHooks();
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
