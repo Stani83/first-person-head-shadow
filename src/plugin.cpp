@@ -519,17 +519,98 @@ namespace
 		return count;
 	}
 
-	void FixAddons()
+	// ICSE updates the body with time 0 every frame in first person. For moved add-ons that would rewind their animation,
+	// so such updates are ignored for their controller managers.
+	std::array<std::atomic<const void*>, 8> g_movedManagers{};
+
+	struct ManagerUpdate
 	{
-		static int lines = 0;
+		static inline void (*func)(RE::NiControllerManager*, float) = nullptr;
+
+		static void thunk(RE::NiControllerManager* a_this, float a_time)
+		{
+			if (a_time == 0.0f)
+				for (auto& m : g_movedManagers)
+					if (m.load(std::memory_order_relaxed) == a_this) return;
+			func(a_this, a_time);
+		}
+	};
+
+	void InstallManagerHook()
+	{
+		HookVfunc<ManagerUpdate>(REL::Relocation<std::uintptr_t>{ RE::VTABLE_NiControllerManager[0] }.address(), 0x27, &ManagerUpdate::thunk);
+	}
+
+	void RememberManagers()   // only while the camera is in first person
+	{
+		std::size_t n = 0;
 		for (auto& a : g_addons) {
-			if (a.firstPersonModel ? !g_fixAddonsFirst : !g_fixAddons) continue;
-			const int n = ClearAlwaysDraw(a.node.get());
-			if (n && g_log && lines < 100) {
-				++lines;
-				SKSE::log::info("add-on '{}' in the {} person model: always-draw mark removed from {} objects", Name(a.node.get()), a.firstPersonModel ? "first" : "third", n);
+			if (a.firstPersonModel) continue;
+			for (auto* c = a.node->controllers.get(); c; c = c->next.get())
+				if (auto* m = c->AsNiControllerManager(); m && n < g_movedManagers.size()) g_movedManagers[n++] = m;
+		}
+		for (; n < g_movedManagers.size(); ++n) g_movedManagers[n] = nullptr;
+	}
+
+	// first person: hang the add-on on the same bone of the body (third person model). The engine moves it itself on the
+	// next change of the camera.
+	bool MoveToBody(Addon& a, RE::NiAVObject* a_body)
+	{
+		auto* parent = a.node->parent;
+		const auto bone = Name(parent);
+		if (!parent || bone.empty()) return false;
+		auto* found = a_body->GetObjectByName(parent->name);
+		auto* target = found ? found->AsNode() : nullptr;
+		if (!target || target == parent || IsUnder(target, a.node.get())) return false;
+		const RE::NiPointer<RE::BSFadeNode> keep = a.node;
+		parent->DetachChild(keep.get());
+		target->AttachChild(keep.get(), true);
+		a.firstPersonModel = false;
+		if (g_log) SKSE::log::info("add-on '{}' moved to '{}' of the body", Name(keep.get()), bone);
+		return true;
+	}
+
+	void FixAddons(RE::NiAVObject* a_body, std::uint32_t a_state, Clock::time_point a_now)
+	{
+		static std::uint32_t last = 0xFFFFFFFF;
+		static int moves = 0;
+		static Clock::time_point windowStart{};
+		if (a_state != last || a_now - windowStart > std::chrono::seconds(10)) {   // a new stay in first person or a new window
+			if (a_state != last) moves = 0;
+			windowStart = a_now;
+			last = a_state;
+		}
+		const bool first = a_state == RE::CameraStates::kFirstPerson;
+		for (auto& a : g_addons) {
+			if (a.firstPersonModel && first && g_fixAddonsFirst && a_body && moves < 6 && !a_body->GetFlags().any(RE::NiAVObject::Flag::kHidden)) {
+				if (MoveToBody(a, a_body) && ++moves == 6) SKSE::log::warn("the engine keeps moving the add-on back, giving up until the next camera change");
+			}
+			if (!a.firstPersonModel && g_fixAddons) {
+				static int lines = 0;
+				const int n = ClearAlwaysDraw(a.node.get());
+				if (n && g_log && lines < 40) {
+					++lines;
+					SKSE::log::info("add-on '{}': always-draw mark removed from {} objects", Name(a.node.get()), n);
+				}
 			}
 		}
+		if (first && g_fixAddonsFirst) {
+			RememberManagers();
+		} else {
+			for (auto& m : g_movedManagers) m = nullptr;
+		}
+	}
+
+	std::string Sequences(RE::NiAVObject* a_obj)
+	{
+		std::string s;
+		for (auto* c = a_obj->controllers.get(); c; c = c->next.get()) {
+			auto* m = c->AsNiControllerManager();
+			if (!m) continue;
+			for (auto& q : m->sequenceArray)
+				if (q && q->state.underlying() != 0) s += std::format(", seq {} t {:.2f}", q->name.c_str() ? q->name.c_str() : "", q->lastTime);
+		}
+		return s;
 	}
 
 	void LogAddons(Clock::time_point a_now)
@@ -546,8 +627,8 @@ namespace
 				if (it == g_records.end()) continue;
 				auto& rec = *it->second;
 				++lines;
-				SKSE::log::info("add-on '{}' / '{}' {} person model, under '{}': view {} shadow {} ok {}, flags {:X}/{:X}", Name(a.node.get()), Name(g), a.firstPersonModel ? "first" : "third",
-					Name(a.node->parent), rec.winMain.exchange(0), rec.winShadow.exchange(0), rec.winOk.exchange(0), a.node->GetFlags().underlying(), g->GetFlags().underlying());
+				SKSE::log::info("add-on '{}' / '{}' {} person model, under '{}': view {} shadow {} ok {}, flags {:X}/{:X}{}", Name(a.node.get()), Name(g), a.firstPersonModel ? "first" : "third",
+					Name(a.node->parent), rec.winMain.exchange(0), rec.winShadow.exchange(0), rec.winOk.exchange(0), a.node->GetFlags().underlying(), g->GetFlags().underlying(), Sequences(a.node.get()));
 			}
 		}
 	}
@@ -570,7 +651,7 @@ namespace
 		next = now + std::chrono::milliseconds(60);
 		const bool changed = Rebuild(player);
 		Purge(now);
-		FixAddons();
+		FixAddons(player->Get3D(false), state, now);
 		if (g_log && !g_records.empty() && state != RE::CameraStates::kTween) {
 			auto* ui = RE::UI::GetSingleton();
 			if (!ui || !ui->GameIsPaused()) {
@@ -628,7 +709,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = [] {
 	SKSE::PluginVersionData v;
-	v.PluginVersion({ 1, 2, 0, 0 });
+	v.PluginVersion({ 1, 3, 0, 0 });
 	v.PluginName("FirstPersonHeadShadow");
 	v.AuthorName("Stani83");
 	v.UsesAddressLibrary();
@@ -643,15 +724,16 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 	}
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "FirstPersonHeadShadow";
-	a_info->version = REL::Version(1, 2, 0, 0).pack();
+	a_info->version = REL::Version(1, 3, 0, 0).pack();
 	return !a_skse->IsEditor();
 }
 
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::log::info("FirstPersonHeadShadow 1.2 loaded");
+	SKSE::log::info("FirstPersonHeadShadow 1.3 loaded");
 	InstallHooks();
+	InstallManagerHook();
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }

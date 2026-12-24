@@ -15,4 +15,5 @@ Dependency setup follows Wingflight 0.4.5 (GPL-3.0-or-later). License: GPL-3.0-o
 
 Add-on shadows: animated armour parts with their own fade node (e.g. animated wings) are moved to the first person model
 by the engine, which marks them `kAlwaysDraw` and never removes the mark, so they lose their main shadow. The plugin
-removes the mark (`FixAddonShadow`, `FixAddonShadowFirstPerson`).
+removes the mark (`FixAddonShadow`). In first person it hangs the part on the same bone of the body, so it casts a
+shadow there too (`FixAddonShadowFirstPerson`).
