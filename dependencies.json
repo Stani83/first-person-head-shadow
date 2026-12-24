@@ -1,0 +1,9 @@
+{
+  "dependencies": [
+    {"path": "vendor/CommonLibSSE-NG", "repository": "https://github.com/alandtse/CommonLibSSE-NG.git", "commit": "94faaed0c60eddd8347767f2d4d29a97c93bde8c", "submodules": true},
+    {"path": "vendor/DirectXTK", "repository": "https://github.com/microsoft/DirectXTK.git", "commit": "5a8f5d01cc1328e6451b588617c9985fa5a2a8ab"},
+    {"path": "vendor/minhook", "repository": "https://github.com/TsudaKageyu/minhook.git", "commit": "c3fcafdc10146beb5919319d0683e44e3c30d537"},
+    {"path": "vendor/spdlog", "repository": "https://github.com/gabime/spdlog.git", "commit": "27cb4c76708608465c413f6d0e6b8d99a4d84302"},
+    {"path": "vendor/rapidcsv", "repository": "https://github.com/d99kris/rapidcsv.git", "commit": "a98b85e663114b8fdc9c0dc03abf22c296f38241"}
+  ]
+}

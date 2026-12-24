@@ -1,0 +1,41 @@
+name: build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache dependencies
+        uses: actions/cache@v4
+        with:
+          path: vendor
+          key: vendor-${{ hashFiles('dependencies.json') }}
+      - name: Fetch dependencies
+        run: python tools/fetch_dependencies.py
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --target FirstPersonHeadShadow -- /m
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FirstPersonHeadShadow
+          path: |
+            build/Release/FirstPersonHeadShadow.dll
+            build/Release/FirstPersonHeadShadow.pdb
+      - name: Publish DLL to the dist branch
+        shell: bash
+        run: |
+          mkdir -p /tmp/dist && cp build/Release/FirstPersonHeadShadow.dll build/Release/FirstPersonHeadShadow.pdb /tmp/dist/
+          cd /tmp/dist
+          git init -q
+          git checkout -q -b dist
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          echo "Built from ${GITHUB_SHA}" > BUILD.txt
+          git add -A && git commit -q -m "FirstPersonHeadShadow build ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" dist
