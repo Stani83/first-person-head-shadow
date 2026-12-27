@@ -40,6 +40,7 @@ namespace
 	std::atomic<bool>  g_enable{ true };
 	std::atomic<bool>  g_hideDepth{ false };
 	std::atomic<bool>  g_hideReflection{ false };
+	std::atomic<bool>  g_raceMenu{ false };   // the character editor is open: the head must stay visible
 	std::atomic<float> g_distance2{ 30.0f * 30.0f };
 	bool               g_log = true;
 	bool               g_fullLog = false;
@@ -123,6 +124,7 @@ namespace
 	bool ShouldHide(const Table* a_table, const Record* a_rec, std::uint32_t a_mode)
 	{
 		if (!a_rec->head || !g_enable.load(std::memory_order_relaxed)) return false;
+		if (g_raceMenu.load(std::memory_order_relaxed)) return false;
 		if (a_mode == kModeWaterReflection && !g_hideReflection.load(std::memory_order_relaxed)) return false;
 		return CameraInHead(a_table);
 	}
@@ -633,6 +635,24 @@ namespace
 		}
 	}
 
+	// ---- character editor --------------------------------------------------------------------------------------------
+	// On a new game the editor opens while the camera still counts as first person, so the head would be hidden there.
+
+	void SetRaceMenu(bool a_open)
+	{
+		if (g_raceMenu.exchange(a_open) != a_open && g_log) SKSE::log::info("character editor {}", a_open ? "opened, the head is shown" : "closed");
+	}
+
+	class MenuWatcher : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
+	{
+	public:
+		RE::BSEventNotifyControl ProcessEvent(const RE::MenuOpenCloseEvent* a_event, RE::BSTEventSource<RE::MenuOpenCloseEvent>*) override
+		{
+			if (a_event && a_event->menuName == RE::RaceSexMenu::MENU_NAME) SetRaceMenu(a_event->opening);
+			return RE::BSEventNotifyControl::kContinue;
+		}
+	};
+
 	// ---- timing ------------------------------------------------------------------------------------------------------
 
 	std::atomic<bool> g_taskPending{ false };
@@ -649,6 +669,7 @@ namespace
 		static Clock::time_point next{};
 		if (now < next) return;
 		next = now + std::chrono::milliseconds(60);
+		if (auto* ui = RE::UI::GetSingleton()) SetRaceMenu(ui->IsMenuOpen(RE::RaceSexMenu::MENU_NAME));   // in case an event was missed
 		const bool changed = Rebuild(player);
 		Purge(now);
 		FixAddons(player->Get3D(false), state, now);
@@ -694,6 +715,10 @@ namespace
 		switch (a_msg->type) {
 		case SKSE::MessagingInterface::kDataLoaded:
 			ReadSettings();
+			if (auto* ui = RE::UI::GetSingleton()) {
+				static MenuWatcher watcher;
+				ui->AddEventSink<RE::MenuOpenCloseEvent>(&watcher);
+			}
 			std::thread(Worker).detach();
 			break;
 		case SKSE::MessagingInterface::kNewGame:
@@ -709,7 +734,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = [] {
 	SKSE::PluginVersionData v;
-	v.PluginVersion({ 1, 3, 0, 0 });
+	v.PluginVersion({ 1, 4, 0, 0 });
 	v.PluginName("FirstPersonHeadShadow");
 	v.AuthorName("Stani83");
 	v.UsesAddressLibrary();
@@ -724,14 +749,14 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 	}
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "FirstPersonHeadShadow";
-	a_info->version = REL::Version(1, 3, 0, 0).pack();
+	a_info->version = REL::Version(1, 4, 0, 0).pack();
 	return !a_skse->IsEditor();
 }
 
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::log::info("FirstPersonHeadShadow 1.3 loaded");
+	SKSE::log::info("FirstPersonHeadShadow 1.4 loaded");
 	InstallHooks();
 	InstallManagerHook();
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
