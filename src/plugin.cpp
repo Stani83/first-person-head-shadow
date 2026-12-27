@@ -523,18 +523,20 @@ namespace
 
 	// ICSE updates the body with time 0 every frame in first person. For moved add-ons that would rewind their animation,
 	// so such updates are ignored for their controller managers.
+	// The game passes NiUpdateData& here (as in powerof3's CommonLibSSE), not a float as this CommonLib version declares.
+	// With the float the compiler was free to overwrite RDX, which broke the outro of the skills menu (cameraOutro).
 	std::array<std::atomic<const void*>, 8> g_movedManagers{};
 
 	struct ManagerUpdate
 	{
-		static inline void (*func)(RE::NiControllerManager*, float) = nullptr;
+		static inline void (*func)(RE::NiControllerManager*, RE::NiUpdateData*) = nullptr;
 
-		static void thunk(RE::NiControllerManager* a_this, float a_time)
+		static void thunk(RE::NiControllerManager* a_this, RE::NiUpdateData* a_data)
 		{
-			if (a_time == 0.0f)
+			if (a_data && a_data->time == 0.0f)
 				for (auto& m : g_movedManagers)
 					if (m.load(std::memory_order_relaxed) == a_this) return;
-			func(a_this, a_time);
+			func(a_this, a_data);
 		}
 	};
 
@@ -734,7 +736,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = [] {
 	SKSE::PluginVersionData v;
-	v.PluginVersion({ 1, 4, 0, 0 });
+	v.PluginVersion({ 1, 5, 0, 0 });
 	v.PluginName("FirstPersonHeadShadow");
 	v.AuthorName("Stani83");
 	v.UsesAddressLibrary();
@@ -749,14 +751,14 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 	}
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "FirstPersonHeadShadow";
-	a_info->version = REL::Version(1, 4, 0, 0).pack();
+	a_info->version = REL::Version(1, 5, 0, 0).pack();
 	return !a_skse->IsEditor();
 }
 
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::log::info("FirstPersonHeadShadow 1.4 loaded");
+	SKSE::log::info("FirstPersonHeadShadow 1.5 loaded");
 	InstallHooks();
 	InstallManagerHook();
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
