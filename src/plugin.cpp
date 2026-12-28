@@ -37,6 +37,7 @@ namespace
 	std::unordered_map<const RE::TESObjectARMA*, RE::TESObjectARMA*> g_bodies;
 	std::unordered_set<const RE::TESObjectARMA*>                     g_hide;
 	std::vector<RE::BGSKeyword*>                                     g_keywords;
+	std::unordered_set<const RE::TESForm*>                           g_never;  // actor bases and races that are never touched
 	RE::TESFaction*                                                  g_sceneFaction = nullptr;
 	std::atomic<bool>                                                g_ready{ false };
 
@@ -64,6 +65,11 @@ namespace
 		}
 		bool found = false;
 	};
+
+	bool IsExcluded(const RE::Actor* a_actor)
+	{
+		return a_actor->IsPlayerRef() || g_never.contains(a_actor->GetActorBase()) || g_never.contains(a_actor->GetRace());
+	}
 
 	bool WantsUnderwear(RE::Actor* a_actor)
 	{
@@ -121,7 +127,7 @@ namespace
 				if (!actor && g_unknown.fetch_add(1) < 10) {
 					SKSE::log::warn("addon {:08X}: the actor is unknown", a_addon->GetFormID());
 				}
-				if (actor && !actor->IsPlayerRef()) {
+				if (actor && !IsExcluded(actor)) {
 					const bool underwear = WantsUnderwear(actor);
 					if (genitals) {
 						if (underwear && HasMappedBody(actor)) {
@@ -172,7 +178,7 @@ namespace
 		std::vector<RE::NiPointer<RE::Actor>> changed;
 		for (auto& handle : lists->highActorHandles) {
 			const auto actor = handle.get();
-			if (!actor || actor->IsPlayerRef() || !actor->Is3DLoaded()) {
+			if (!actor || IsExcluded(actor.get()) || !actor->Is3DLoaded()) {
 				continue;
 			}
 			bool last;
@@ -269,6 +275,11 @@ namespace
 					g_keywords.push_back(keyword);
 					ok = true;
 				}
+			} else if (kind == "never") {
+				if (form) {
+					g_never.insert(form);
+					ok = true;
+				}
 			} else if (kind == "faction") {
 				g_sceneFaction = form ? form->As<RE::TESFaction>() : nullptr;
 				ok = g_sceneFaction != nullptr;
@@ -278,7 +289,7 @@ namespace
 				SKSE::log::warn("not found: {}", line);
 			}
 		}
-		SKSE::log::info("list: bodies {}, genitals {}, keywords {}, scene faction {}, not found {}", g_bodies.size(), g_hide.size(), g_keywords.size(), g_sceneFaction != nullptr, missing);
+		SKSE::log::info("list: bodies {}, genitals {}, keywords {}, never touched {}, scene faction {}, not found {}", g_bodies.size(), g_hide.size(), g_keywords.size(), g_never.size(), g_sceneFaction != nullptr, missing);
 	}
 
 	void Install()
@@ -326,7 +337,7 @@ namespace
 
 extern "C" __declspec(dllexport) constinit SKSE::PluginVersionData SKSEPlugin_Version = [] {
 	SKSE::PluginVersionData v;
-	v.PluginVersion({ 1, 0, 0, 0 });
+	v.PluginVersion({ 1, 1, 0, 0 });
 	v.PluginName("LRVNPCUnderwear");
 	v.AuthorName("Stani83");
 	v.UsesAddressLibrary();
@@ -341,14 +352,14 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Query(const SKSE::QueryInterfac
 	}
 	a_info->infoVersion = SKSE::PluginInfo::kVersion;
 	a_info->name = "LRVNPCUnderwear";
-	a_info->version = REL::Version(1, 0, 0, 0).pack();
+	a_info->version = REL::Version(1, 1, 0, 0).pack();
 	return !a_skse->IsEditor();
 }
 
 extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* a_skse)
 {
 	SKSE::Init(a_skse);
-	SKSE::log::info("LRVNPCUnderwear 1.0 loaded");
+	SKSE::log::info("LRVNPCUnderwear 1.1 loaded");
 	SKSE::GetMessagingInterface()->RegisterListener(OnMessage);
 	return true;
 }
