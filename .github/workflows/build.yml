@@ -1,7 +1,7 @@
 name: build
 on:
   push:
-    branches: [npc-underwear]
+    branches: [redress-trace]
   workflow_dispatch:
 permissions:
   contents: write
@@ -20,22 +20,22 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
-        run: cmake --build build --config Release --target LRVNPCUnderwear -- /m
+        run: cmake --build build --config Release --target LRVRedressTrace -- /m
       - uses: actions/upload-artifact@v4
         with:
-          name: LRVNPCUnderwear
+          name: LRVRedressTrace
           path: |
-            build/Release/LRVNPCUnderwear.dll
-            build/Release/LRVNPCUnderwear.pdb
+            build/Release/LRVRedressTrace.dll
+            build/Release/LRVRedressTrace.pdb
       - name: Publish DLL to the dist branch
         shell: bash
         run: |
-          mkdir -p /tmp/dist && cp build/Release/LRVNPCUnderwear.dll build/Release/LRVNPCUnderwear.pdb /tmp/dist/
+          mkdir -p /tmp/dist && cp build/Release/LRVRedressTrace.dll build/Release/LRVRedressTrace.pdb /tmp/dist/
           cd /tmp/dist
           git init -q
-          git checkout -q -b dist-npc-underwear
+          git checkout -q -b dist-redress-trace
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           echo "Built from ${GITHUB_SHA}" > BUILD.txt
-          git add -A && git commit -q -m "LRVNPCUnderwear build ${GITHUB_SHA}"
-          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" dist-npc-underwear
+          git add -A && git commit -q -m "LRVRedressTrace build ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${GITHUB_REPOSITORY}.git" dist-redress-trace
